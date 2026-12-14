@@ -10,7 +10,8 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - Settings, migration runner, schema (hotels, reviews, extractions, alerts, jobs, llm_calls, briefs)
   - /health, X-API-Key auth dependency
 - [ ] 2. Synthetic data + gold set (~150 labelled: EN, Pidgin, code-switched, sarcasm, near-dupes, hidden safety/hygiene, hard negatives, a few injection attempts)
-  - dev/test split (~100/50), label validator, permutation script
+  -  - static JSONL authored in ~5 chunks of ~30 (data/gold/*.jsonl), validated by evals/gold.py
+  - dev/test split (~100/50), near-duplicate groups stay in one split; no generator script
 - [ ] 3. Source adapter interface + CSV adapter -> one Pydantic Review schema
   - idempotent ingest (unique hotel/source/external_id + content hash), ingest endpoint + size cap
 - [ ] 4. LLM extraction (one structured call per review)
