@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    database_url: str = "postgresql://reviewdesk:reviewdesk@localhost:5432/reviewdesk"
+    database_url: str = "postgresql://reviewdesk:reviewdesk@localhost:5433/reviewdesk"
     api_key: str = Field(min_length=1)  # required, no default
     groq_api_key: str = ""
     groq_model_extract: str = ""

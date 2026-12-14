@@ -28,6 +28,9 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 [tool.setuptools.packages.find]
 include = ["reviewdesk*"]
 
+[tool.setuptools.package-data]
+reviewdesk = ["migrations/*.sql"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
@@ -37,7 +40,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not integration and not live'"
 markers = [
     "integration: needs a running Postgres",
     "live: calls the real Groq API",
