@@ -4,9 +4,9 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
 
 ## MVP
 
-- [ ] 1. Skeleton, docker-compose, config, DB schema
+- [-] 1. Skeleton, docker-compose, config, DB schema
   - repo skeleton, pyproject, .gitattributes (LF), .env.example, ruff/pytest config
-  - docker-compose (app, worker, postgres+pgvector), embedding model baked into image
+  - docker-compose (app + postgres/pgvector; worker service and baked embedding model come later, step 4 and step 6).
   - Settings, migration runner, schema (hotels, reviews, extractions, alerts, jobs, llm_calls, briefs)
   - /health, X-API-Key auth dependency
 - [ ] 2. Synthetic data + gold set (~150 labelled: EN, Pidgin, code-switched, sarcasm, near-dupes, hidden safety/hygiene, hard negatives, a few injection attempts)
@@ -40,3 +40,4 @@ Reply drafting + LLM-judge groundedness + approve-before-send · resolution trac
 - Embeddings run on summary_en
 - Gold set authored by reviewer, spot-checked by owner; dev/test split
 - "Under 2 minutes" = after images are built; seed uses precomputed extraction cache
+- Migrations ship as package data; compose runs migrate before uvicorn

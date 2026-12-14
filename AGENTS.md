@@ -21,12 +21,15 @@ ReviewDesk: a self-hostable review desk for small hospitality businesses. It ing
 
 ## Layout
 
-reviewdesk/ application package (api, config, db, adapters, extraction, alerts, clustering, brief, worker, llm)
-reviewdesk/migrations/  NNN_name.sql, applied in order by reviewdesk/migrate.py
-data/ synthetic data only
-evals/ eval runner and gold set loaders
-tests/ pytest tests
-scripts/ CLIs (seed, chaos simulator)
+```
+reviewdesk/              application package (api, config, db, adapters, extraction, alerts, clustering, brief, worker, llm)
+reviewdesk/migrations/   NNN_name.sql, applied in order by reviewdesk/migrate.py
+data/                    synthetic data only
+evals/                   eval runner and gold set loaders
+tests/                   pytest tests
+scripts/                 CLIs (seed, chaos simulator)
+```
+
 Only create or edit files the task names.
 
 ## Code conventions
