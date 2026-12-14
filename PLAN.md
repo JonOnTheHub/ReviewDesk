@@ -4,7 +4,7 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
 
 ## MVP
 
-- [-] 1. Skeleton, docker-compose, config, DB schema
+- [x] 1. Skeleton, docker-compose, config, DB schema
   - repo skeleton, pyproject, .gitattributes (LF), .env.example, ruff/pytest config
   - docker-compose (app + postgres/pgvector; worker service and baked embedding model come later, step 4 and step 6).
   - Settings, migration runner, schema (hotels, reviews, extractions, alerts, jobs, llm_calls, briefs)
