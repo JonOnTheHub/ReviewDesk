@@ -10,9 +10,9 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - Settings, migration runner, schema (hotels, reviews, extractions, alerts, jobs, llm_calls, briefs)
   - /health, X-API-Key auth dependency
 - [x] 2. Synthetic data + gold set (~150 labelled: EN, Pidgin, code-switched, sarcasm, near-dupes, hidden safety/hygiene, hard negatives, a few injection attempts)
-  -  static JSONL authored in ~5 chunks of ~30 (data/gold/*.jsonl), validated by evals/gold.py
+  - static JSONL authored in ~5 chunks of ~30 (data/gold/\*.jsonl), validated by evals/gold.py
   - dev/test split (~100/50), near-duplicate groups stay in one split; no generator script
-- [~] 3. Source adapter interface + CSV adapter into one Pydantic schema
+- [x] 3. Source adapter interface + CSV adapter into one Pydantic schema
   - IncomingReview schema + normalized content hash
   - SourceAdapter protocol + CSV adapter (canonical column names)
   - idempotent ingest into the DB, enqueueing one extract job per new review
@@ -45,3 +45,4 @@ Reply drafting + LLM-judge groundedness + approve-before-send · resolution trac
 - Gold set authored by reviewer, spot-checked by owner; dev/test split
 - "Under 2 minutes" = after images are built; seed uses precomputed extraction cache
 - Migrations ship as package data; compose runs migrate before uvicorn
+- Ships with API_KEY=change-me in compose, bound to 127.0.0.1 only; README must tell users to change it
