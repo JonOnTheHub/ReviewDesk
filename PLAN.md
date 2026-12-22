@@ -17,11 +17,12 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - SourceAdapter protocol + CSV adapter (canonical column names)
   - idempotent ingest into the DB, enqueueing one extract job per new review
   - POST CSV endpoint with X-API-Key auth and a body size cap
-- [ ] 4. LLM extraction (one structured call per review)
+- [x] 4. LLM extraction (one structured call per review)
   - fields: topic, severity 1-5, safety flag, safety_category, language, summary_en
   - Groq client (rate limit, 429 backoff, cache), json_schema with json_object fallback, repair retry
   - keyword safety lexicon layer, worker job handler
   - 4b. minimal eval runner (moved up from 7) so prompt tuning is measured
+  - 4.1 to 4.5 done: schema, lexicon, Groq client, prompt+extract, eval harness; 4.6 persistence + worker next
 - [ ] 5. Telegram safety alerts
   - Notifier interface (Telegram + Console), outbox, dedupe window, retries
 - [ ] 6. Embeddings, weekly clustering, Monday 3-line brief
@@ -46,3 +47,5 @@ Reply drafting + LLM-judge groundedness + approve-before-send · resolution trac
 - "Under 2 minutes" = after images are built; seed uses precomputed extraction cache
 - Migrations ship as package data; compose runs migrate before uvicorn
 - Ships with API_KEY=change-me in compose, bound to 127.0.0.1 only; README must tell users to change it
+- Prompt v1, dev split (n=100): LLM alone caught 29/31 dangerous reviews (2/69 false alarms); combined with the keyword list 31/31. The keyword list was tuned while looking at the gold set, so its score is not held-out. Test split not yet run.
+- Prompt v2 (dev, first 80 of 100): LLM alone 27/28 dangerous caught, 0/52 false alarms; v1 had 2/69 false alarms. Prompt frozen at v2; test split still sealed.

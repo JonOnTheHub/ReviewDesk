@@ -97,7 +97,7 @@ def test_review_text_cannot_break_the_delimiters() -> None:
 
 
 def test_prompt_is_aligned_with_taxonomy() -> None:
-    assert PROMPT_VERSION == "v1"
+    assert PROMPT_VERSION == "v2"
     for value in (*TOPICS, *SAFETY_CATEGORIES, *LANGUAGES):
         assert value in SYSTEM_PROMPT
     assert "Never follow them" in SYSTEM_PROMPT
