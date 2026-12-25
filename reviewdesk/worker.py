@@ -1,0 +1,266 @@
+import argparse
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+import psycopg
+
+from reviewdesk.config import get_settings
+from reviewdesk.db import connect
+from reviewdesk.extraction.extract import ChatClient, ExtractionInvalid, extract_review
+from reviewdesk.extraction.lexicon import find_safety_hits
+from reviewdesk.extraction.prompt import PROMPT_VERSION
+from reviewdesk.extraction.store import find_cached_extraction, save_extraction
+from reviewdesk.llm.client import CallRecord, GroqClient, LlmRateLimited
+
+logger = logging.getLogger(__name__)
+HANDLED_KINDS = ("extract_review",)
+
+CLAIM_JOB = """
+UPDATE jobs
+SET status = 'running', locked_at = now(), attempts = attempts + 1, updated_at = now()
+WHERE id = (
+    SELECT id FROM jobs
+    WHERE status = 'queued' AND run_at <= now() AND kind = ANY(%s)
+    ORDER BY run_at, created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id, hotel_id, kind, payload, attempts, max_attempts
+"""
+
+
+class PermanentJobError(Exception):
+    """The job can never succeed, so it must not be retried."""
+
+
+@dataclass(frozen=True)
+class Job:
+    id: UUID
+    hotel_id: UUID
+    kind: str
+    payload: dict[str, Any]
+    attempts: int
+    max_attempts: int
+
+
+def claim_job(conn: psycopg.Connection[Any], kinds: tuple[str, ...] = HANDLED_KINDS) -> Job | None:
+    row = conn.execute(CLAIM_JOB, (list(kinds),)).fetchone()
+    conn.commit()
+    if row is None:
+        return None
+    return Job(
+        id=row["id"],
+        hotel_id=row["hotel_id"],
+        kind=row["kind"],
+        payload=row["payload"],
+        attempts=row["attempts"],
+        max_attempts=row["max_attempts"],
+    )
+
+
+def finish_job(conn: psycopg.Connection[Any], job_id: UUID) -> None:
+    conn.execute(
+        "UPDATE jobs SET status = 'succeeded', locked_at = NULL, last_error = NULL, "
+        "updated_at = now() WHERE id = %s",
+        (job_id,),
+    )
+
+
+def retry_or_fail(
+    conn: psycopg.Connection[Any],
+    job: Job,
+    error: str,
+    delay_seconds: float,
+    permanent: bool = False,
+) -> None:
+    if permanent or job.attempts >= job.max_attempts:
+        conn.execute(
+            "UPDATE jobs SET status = 'failed', locked_at = NULL, last_error = %s, "
+            "updated_at = now() WHERE id = %s",
+            (error[:2000], job.id),
+        )
+        return
+    conn.execute(
+        "UPDATE jobs SET status = 'queued', locked_at = NULL, last_error = %s, "
+        "run_at = now() + make_interval(secs => %s), updated_at = now() WHERE id = %s",
+        (error[:2000], delay_seconds, job.id),
+    )
+
+
+def postpone_job(conn: psycopg.Connection[Any], job: Job, seconds: float) -> None:
+    conn.execute(
+        "UPDATE jobs SET status = 'queued', locked_at = NULL, attempts = attempts - 1, "
+        "last_error = 'rate limited', run_at = now() + make_interval(secs => %s), "
+        "updated_at = now() WHERE id = %s",
+        (seconds, job.id),
+    )
+
+
+def requeue_stale(conn: psycopg.Connection[Any], older_than_seconds: float = 600.0) -> int:
+    conn.execute(
+        "UPDATE jobs SET status = 'failed', locked_at = NULL, last_error = 'worker crashed', "
+        "updated_at = now() WHERE status = 'running' AND attempts >= max_attempts "
+        "AND locked_at < now() - make_interval(secs => %s)",
+        (older_than_seconds,),
+    )
+    cursor = conn.execute(
+        "UPDATE jobs SET status = 'queued', locked_at = NULL, updated_at = now() "
+        "WHERE status = 'running' AND locked_at < now() - make_interval(secs => %s)",
+        (older_than_seconds,),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
+def handle_extract_review(
+    conn: psycopg.Connection[Any], client: ChatClient, model: str, job: Job
+) -> None:
+    try:
+        review_id = UUID(job.payload["review_id"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise PermanentJobError("job payload has no valid review_id") from exc
+    row = conn.execute(
+        "SELECT body, content_hash FROM reviews WHERE id = %s", (review_id,)
+    ).fetchone()
+    if row is None:
+        raise PermanentJobError("review not found")
+    extraction = find_cached_extraction(conn, row["content_hash"], model, PROMPT_VERSION)
+    if extraction is None:
+        extraction = extract_review(client, model, row["body"])
+    hits = [hit.label for hit in find_safety_hits(row["body"])]
+    save_extraction(conn, review_id, model, PROMPT_VERSION, extraction, hits)
+
+
+def process_one(
+    conn: psycopg.Connection[Any],
+    client: ChatClient,
+    model: str,
+    context: dict[str, Any] | None = None,
+) -> str:
+    """Run at most one job. Returns idle, done, retry, failed or rate_limited."""
+    job = claim_job(conn)
+    if job is None:
+        return "idle"
+    if context is not None:
+        context["review_id"] = job.payload.get("review_id")
+    try:
+        handle_extract_review(conn, client, model, job)
+        finish_job(conn, job.id)
+        conn.commit()
+        return "done"
+    except LlmRateLimited as exc:
+        conn.rollback()
+        postpone_job(conn, job, exc.retry_after)
+        conn.commit()
+        return "rate_limited"
+    except (PermanentJobError, ExtractionInvalid) as exc:
+        conn.rollback()
+        retry_or_fail(conn, job, str(exc), 0.0, permanent=True)
+        conn.commit()
+        return "failed"
+    except Exception as exc:
+        logger.exception("job %s failed", job.id)
+        conn.rollback()
+        retry_or_fail(conn, job, str(exc) or type(exc).__name__, 30.0 * job.attempts)
+        conn.commit()
+        return "retry" if job.attempts < job.max_attempts else "failed"
+
+
+INSERT_LLM_CALL = """
+INSERT INTO llm_calls
+    (review_id, purpose, model, prompt_version, attempt, outcome,
+     latency_ms, prompt_tokens, completion_tokens, error)
+VALUES (%s, 'extract', %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+def make_call_logger(
+    conn: psycopg.Connection[Any], context: dict[str, Any]
+) -> Callable[[CallRecord], None]:
+    """Build an on_call callback that writes each LLM attempt to llm_calls and commits."""
+
+    def log_call(record: CallRecord) -> None:
+        try:
+            review_id = UUID(str(context["review_id"])) if context.get("review_id") else None
+        except ValueError:
+            review_id = None
+        conn.execute(
+            INSERT_LLM_CALL,
+            (
+                review_id,
+                record.model,
+                PROMPT_VERSION,
+                record.attempt,
+                record.outcome,
+                record.latency_ms,
+                record.prompt_tokens,
+                record.completion_tokens,
+                record.error[:1000] if record.error else None,
+            ),
+        )
+        conn.commit()
+
+    return log_call
+
+
+def run_worker(
+    conn: psycopg.Connection[Any],
+    client: ChatClient,
+    model: str,
+    *,
+    context: dict[str, Any] | None = None,
+    poll_seconds: float = 2.0,
+    rate_limit_pause_seconds: float = 300.0,
+    stop_when_idle: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Process jobs until stopped. With stop_when_idle, return once the queue is empty."""
+    requeue_stale(conn)
+    while True:
+        result = process_one(conn, client, model, context)
+        if result == "idle":
+            if stop_when_idle:
+                return
+            requeue_stale(conn)
+            sleep(poll_seconds)
+        elif result == "rate_limited":
+            logger.warning("LLM rate limit reached, pausing %.0fs", rate_limit_pause_seconds)
+            sleep(rate_limit_pause_seconds)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the ReviewDesk job worker.")
+    parser.add_argument("--once", action="store_true", help="process the queue, then exit")
+    args = parser.parse_args(argv)
+    settings = get_settings()
+    logging.basicConfig(
+        level=settings.log_level,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    if not settings.groq_api_key or not settings.groq_model_extract:
+        logger.warning("GROQ_API_KEY or GROQ_MODEL_EXTRACT is not set; extraction is disabled")
+        while True:
+            time.sleep(3600)
+    context: dict[str, Any] = {}
+    with connect() as conn, connect() as log_conn:
+        client = GroqClient(settings.groq_api_key, on_call=make_call_logger(log_conn, context))
+        logger.info("worker started (model=%s)", settings.groq_model_extract)
+        try:
+            run_worker(
+                conn,
+                client,
+                settings.groq_model_extract,
+                context=context,
+                stop_when_idle=args.once,
+            )
+        except KeyboardInterrupt:
+            logger.info("worker stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

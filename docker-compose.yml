@@ -19,6 +19,7 @@ services:
 
   app:
     build: .
+    image: reviewdesk-app
     command: ["sh", "-c", "python -m reviewdesk.migrate && exec python -m uvicorn reviewdesk.api.main:app --host 0.0.0.0 --port 8000"]
     depends_on:
       db:
@@ -41,6 +42,21 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+
+  worker:
+    image: reviewdesk-app
+    pull_policy: never
+    command: ["python", "-m", "reviewdesk.worker"]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://reviewdesk:reviewdesk@db:5432/reviewdesk
+      API_KEY: ${API_KEY:-change-me}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL_EXTRACT: ${GROQ_MODEL_EXTRACT:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    restart: unless-stopped
 
 volumes:
   pgdata:
