@@ -7,11 +7,13 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from reviewdesk.alert_sender import AlertNotFound, send_alert
 from reviewdesk.alerts import primary_category, raise_alert
 from reviewdesk.config import get_settings
 from reviewdesk.db import connect
+from reviewdesk.embeddings import Embedder, load_embedder
 from reviewdesk.extraction.extract import ChatClient, ExtractionInvalid, extract_review
 from reviewdesk.extraction.lexicon import find_safety_hits
 from reviewdesk.extraction.prompt import PROMPT_VERSION
@@ -33,6 +35,26 @@ WHERE id = (
     FOR UPDATE SKIP LOCKED
 )
 RETURNING id, hotel_id, kind, payload, attempts, max_attempts
+"""
+
+INSERT_EMBED_JOB = """
+INSERT INTO jobs (hotel_id, kind, payload, dedupe_key)
+VALUES (%s, 'embed_review', %s, %s)
+ON CONFLICT (kind, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+"""
+
+LOAD_SUMMARY = """
+SELECT summary_en FROM extractions
+WHERE review_id = %s
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+UPSERT_EMBEDDING = """
+INSERT INTO embeddings (review_id, model, embedding)
+VALUES (%s, %s, %s::vector)
+ON CONFLICT (review_id) DO UPDATE SET
+    model = EXCLUDED.model, embedding = EXCLUDED.embedding
 """
 
 
@@ -148,6 +170,22 @@ def handle_extract_review(
         else:
             reason = "llm" if extraction.safety_flag else "lexicon"
         raise_alert(conn, job.hotel_id, review_id, category, reason, extraction_id)
+    conn.execute(
+        INSERT_EMBED_JOB,
+        (job.hotel_id, Jsonb({"review_id": str(review_id)}), str(review_id)),
+    )
+
+
+def handle_embed_review(conn: psycopg.Connection[Any], embedder: Embedder, job: Job) -> None:
+    try:
+        review_id = UUID(job.payload["review_id"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise PermanentJobError("job payload has no valid review_id") from exc
+    row = conn.execute(LOAD_SUMMARY, (review_id,)).fetchone()
+    if row is None:
+        raise PermanentJobError("review has no extraction")
+    vector = str(embedder.embed(row["summary_en"]))
+    conn.execute(UPSERT_EMBEDDING, (review_id, embedder.model_name, vector))
 
 
 def handle_send_alert(
@@ -170,11 +208,14 @@ def process_one(
     context: dict[str, Any] | None = None,
     notifier: Notifier | None = None,
     default_chat_id: str = "",
+    embedder: Embedder | None = None,
 ) -> str:
     """Run at most one job. Returns idle, done, retry, failed or rate_limited."""
     kinds = ("extract_review",) if client is not None else ()
     if notifier is not None:
         kinds = (*kinds, "send_alert")
+    if embedder is not None:
+        kinds = (*kinds, "embed_review")
     job = claim_job(conn, kinds)
     if job is None:
         return "idle"
@@ -184,6 +225,9 @@ def process_one(
         if job.kind == "send_alert":
             assert notifier is not None
             handle_send_alert(conn, notifier, default_chat_id, job)
+        elif job.kind == "embed_review":
+            assert embedder is not None
+            handle_embed_review(conn, embedder, job)
         else:
             assert client is not None
             handle_extract_review(conn, client, model, job)
@@ -253,6 +297,7 @@ def run_worker(
     context: dict[str, Any] | None = None,
     notifier: Notifier | None = None,
     default_chat_id: str = "",
+    embedder: Embedder | None = None,
     poll_seconds: float = 2.0,
     rate_limit_pause_seconds: float = 300.0,
     stop_when_idle: bool = False,
@@ -261,7 +306,7 @@ def run_worker(
     """Process jobs until stopped. With stop_when_idle, return once the queue is empty."""
     requeue_stale(conn)
     while True:
-        result = process_one(conn, client, model, context, notifier, default_chat_id)
+        result = process_one(conn, client, model, context, notifier, default_chat_id, embedder)
         if result == "idle":
             if stop_when_idle:
                 return
@@ -308,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
                 context=context,
                 notifier=notifier,
                 default_chat_id=settings.telegram_chat_id,
+                embedder=load_embedder(settings.embedding_model),
                 stop_when_idle=args.once,
             )
         except KeyboardInterrupt:

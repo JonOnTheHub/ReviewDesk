@@ -14,7 +14,7 @@ def pg_conn() -> Iterator[psycopg.Connection[dict[str, Any]]]:
     conn = connect()
     schema = "t_" + uuid.uuid4().hex[:12]
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-    conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+    conn.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
     conn.commit()
     try:
         yield conn
