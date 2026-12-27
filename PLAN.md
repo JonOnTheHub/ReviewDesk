@@ -23,7 +23,7 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - keyword safety lexicon layer, worker job handler
   - 4b. minimal eval runner (moved up from 7) so prompt tuning is measured
   - 4.1 to 4.5 done: schema, lexicon, Groq client, prompt+extract, eval harness; 4.6 persistence + worker next
-- [ ] 5. Telegram safety alerts
+- [x] 5. Telegram safety alerts
   - Notifier interface (Telegram + Console), outbox, dedupe window, retries
 - [ ] 6. Embeddings, weekly clustering, Monday 3-line brief
   - embed summary_en, topic grouping + sub-clusters, near-dupe collapse
@@ -49,3 +49,6 @@ Reply drafting + LLM-judge groundedness + approve-before-send · resolution trac
 - Ships with API_KEY=change-me in compose, bound to 127.0.0.1 only; README must tell users to change it
 - Prompt v1, dev split (n=100): LLM alone caught 29/31 dangerous reviews (2/69 false alarms); combined with the keyword list 31/31. The keyword list was tuned while looking at the gold set, so its score is not held-out. Test split not yet run.
 - Prompt v2 (dev, first 80 of 100): LLM alone 27/28 dangerous caught, 0/52 false alarms; v1 had 2/69 false alarms. Prompt frozen at v2; test split still sealed.
+- Repo lives at C:\dev\ReviewDesk: Docker on Windows could not read the Dockerfile from the OneDrive path (spaces and a comma in it).
+- app and worker share one image (image: reviewdesk-app, pull_policy: never); worker starts after app is healthy so migrations have run.
+- Groq free tier is roughly 10 requests/min, 100 requests/day: eval has a disk cache and request budget, worker postpones on 429 and pauses 5 min.

@@ -5,6 +5,8 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from reviewdesk.alerts import primary_category, raise_alert
+from reviewdesk.extraction.lexicon import find_safety_hits
 from reviewdesk.review import IncomingReview, content_hash
 
 INSERT_REVIEW = """
@@ -31,7 +33,7 @@ class IngestResult:
 def ingest_reviews(
     conn: psycopg.Connection[Any], hotel_id: UUID, reviews: list[IncomingReview]
 ) -> IngestResult:
-    """Insert reviews idempotently and enqueue extraction jobs. Does not commit."""
+    """Insert reviews idempotently, queue extraction and raise keyword alerts. Does not commit."""
     inserted = 0
     duplicates = 0
     for review in reviews:
@@ -56,5 +58,8 @@ def ingest_reviews(
             INSERT_JOB,
             (hotel_id, Jsonb({"review_id": str(review_id)}), str(review_id)),
         )
+        hits = find_safety_hits(review.body)
+        if hits:
+            raise_alert(conn, hotel_id, review_id, primary_category(hits), "lexicon")
         inserted += 1
     return IngestResult(inserted=inserted, duplicates=duplicates)

@@ -8,6 +8,8 @@ from uuid import UUID
 
 import psycopg
 
+from reviewdesk.alert_sender import AlertNotFound, send_alert
+from reviewdesk.alerts import primary_category, raise_alert
 from reviewdesk.config import get_settings
 from reviewdesk.db import connect
 from reviewdesk.extraction.extract import ChatClient, ExtractionInvalid, extract_review
@@ -15,6 +17,7 @@ from reviewdesk.extraction.lexicon import find_safety_hits
 from reviewdesk.extraction.prompt import PROMPT_VERSION
 from reviewdesk.extraction.store import find_cached_extraction, save_extraction
 from reviewdesk.llm.client import CallRecord, GroqClient, LlmRateLimited
+from reviewdesk.notify import ConsoleNotifier, Notifier, TelegramNotifier
 
 logger = logging.getLogger(__name__)
 HANDLED_KINDS = ("extract_review",)
@@ -25,7 +28,7 @@ SET status = 'running', locked_at = now(), attempts = attempts + 1, updated_at =
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_at <= now() AND kind = ANY(%s)
-    ORDER BY run_at, created_at
+    ORDER BY (kind = 'send_alert') DESC, run_at, created_at
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -48,6 +51,8 @@ class Job:
 
 
 def claim_job(conn: psycopg.Connection[Any], kinds: tuple[str, ...] = HANDLED_KINDS) -> Job | None:
+    if not kinds:
+        return None
     row = conn.execute(CLAIM_JOB, (list(kinds),)).fetchone()
     conn.commit()
     if row is None:
@@ -131,24 +136,57 @@ def handle_extract_review(
     extraction = find_cached_extraction(conn, row["content_hash"], model, PROMPT_VERSION)
     if extraction is None:
         extraction = extract_review(client, model, row["body"])
-    hits = [hit.label for hit in find_safety_hits(row["body"])]
-    save_extraction(conn, review_id, model, PROMPT_VERSION, extraction, hits)
+    hit_objects = find_safety_hits(row["body"])
+    hits = [hit.label for hit in hit_objects]
+    extraction_id = save_extraction(conn, review_id, model, PROMPT_VERSION, extraction, hits)
+    if extraction.safety_flag or hit_objects:
+        category = (
+            extraction.safety_category if extraction.safety_flag else primary_category(hit_objects)
+        )
+        if extraction.safety_flag and hit_objects:
+            reason = "both"
+        else:
+            reason = "llm" if extraction.safety_flag else "lexicon"
+        raise_alert(conn, job.hotel_id, review_id, category, reason, extraction_id)
+
+
+def handle_send_alert(
+    conn: psycopg.Connection[Any], notifier: Notifier, default_chat_id: str, job: Job
+) -> None:
+    try:
+        alert_id = UUID(job.payload["alert_id"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise PermanentJobError("job payload has no valid alert_id") from exc
+    try:
+        send_alert(conn, notifier, default_chat_id, alert_id, job.attempts >= job.max_attempts)
+    except AlertNotFound as exc:
+        raise PermanentJobError(str(exc)) from exc
 
 
 def process_one(
     conn: psycopg.Connection[Any],
-    client: ChatClient,
+    client: ChatClient | None,
     model: str,
     context: dict[str, Any] | None = None,
+    notifier: Notifier | None = None,
+    default_chat_id: str = "",
 ) -> str:
     """Run at most one job. Returns idle, done, retry, failed or rate_limited."""
-    job = claim_job(conn)
+    kinds = ("extract_review",) if client is not None else ()
+    if notifier is not None:
+        kinds = (*kinds, "send_alert")
+    job = claim_job(conn, kinds)
     if job is None:
         return "idle"
     if context is not None:
         context["review_id"] = job.payload.get("review_id")
     try:
-        handle_extract_review(conn, client, model, job)
+        if job.kind == "send_alert":
+            assert notifier is not None
+            handle_send_alert(conn, notifier, default_chat_id, job)
+        else:
+            assert client is not None
+            handle_extract_review(conn, client, model, job)
         finish_job(conn, job.id)
         conn.commit()
         return "done"
@@ -209,10 +247,12 @@ def make_call_logger(
 
 def run_worker(
     conn: psycopg.Connection[Any],
-    client: ChatClient,
+    client: ChatClient | None,
     model: str,
     *,
     context: dict[str, Any] | None = None,
+    notifier: Notifier | None = None,
+    default_chat_id: str = "",
     poll_seconds: float = 2.0,
     rate_limit_pause_seconds: float = 300.0,
     stop_when_idle: bool = False,
@@ -221,7 +261,7 @@ def run_worker(
     """Process jobs until stopped. With stop_when_idle, return once the queue is empty."""
     requeue_stale(conn)
     while True:
-        result = process_one(conn, client, model, context)
+        result = process_one(conn, client, model, context, notifier, default_chat_id)
         if result == "idle":
             if stop_when_idle:
                 return
@@ -229,7 +269,11 @@ def run_worker(
             sleep(poll_seconds)
         elif result == "rate_limited":
             logger.warning("LLM rate limit reached, pausing %.0fs", rate_limit_pause_seconds)
-            sleep(rate_limit_pause_seconds)
+            waited = 0.0
+            while waited < rate_limit_pause_seconds:
+                if process_one(conn, None, model, context, notifier, default_chat_id) == "idle":
+                    sleep(poll_seconds)
+                    waited += poll_seconds
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -241,20 +285,29 @@ def main(argv: list[str] | None = None) -> int:
         level=settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    if not settings.groq_api_key or not settings.groq_model_extract:
-        logger.warning("GROQ_API_KEY or GROQ_MODEL_EXTRACT is not set; extraction is disabled")
-        while True:
-            time.sleep(3600)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    notifier: Notifier
+    if settings.telegram_bot_token:
+        notifier = TelegramNotifier(settings.telegram_bot_token)
+    else:
+        logger.warning("TELEGRAM_BOT_TOKEN is not set; alerts are only printed to the log")
+        notifier = ConsoleNotifier()
     context: dict[str, Any] = {}
     with connect() as conn, connect() as log_conn:
-        client = GroqClient(settings.groq_api_key, on_call=make_call_logger(log_conn, context))
-        logger.info("worker started (model=%s)", settings.groq_model_extract)
+        client: GroqClient | None = None
+        if settings.groq_api_key and settings.groq_model_extract:
+            client = GroqClient(settings.groq_api_key, on_call=make_call_logger(log_conn, context))
+        else:
+            logger.warning("GROQ_API_KEY or GROQ_MODEL_EXTRACT is not set; extraction is disabled")
+        logger.info("worker started (model=%s)", settings.groq_model_extract or "none")
         try:
             run_worker(
                 conn,
                 client,
                 settings.groq_model_extract,
                 context=context,
+                notifier=notifier,
+                default_chat_id=settings.telegram_chat_id,
                 stop_when_idle=args.once,
             )
         except KeyboardInterrupt:

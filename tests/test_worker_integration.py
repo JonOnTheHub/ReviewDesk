@@ -59,7 +59,9 @@ def add_review(conn: Conn, hotel: uuid.UUID, external_id: str, body: str) -> Non
 
 
 def job_row(conn: Conn) -> dict[str, Any]:
-    return conn.execute("SELECT * FROM jobs ORDER BY created_at LIMIT 1").fetchone()
+    return conn.execute(
+        "SELECT * FROM jobs WHERE kind = 'extract_review' ORDER BY created_at LIMIT 1"
+    ).fetchone()
 
 
 def count(conn: Conn, table: str) -> int:
@@ -128,7 +130,7 @@ def test_rate_limit_postpones_without_using_an_attempt(pg_conn: Conn) -> None:
     assert row["status"] == "queued"
     assert row["attempts"] == 0
     later = pg_conn.execute(
-        "SELECT run_at > now() + interval '1 hour' AS later FROM jobs"
+        "SELECT run_at > now() + interval '1 hour' AS later FROM jobs WHERE kind = 'extract_review'"
     ).fetchone()["later"]
     assert later is True
     assert count(pg_conn, "extractions") == 0

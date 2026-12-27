@@ -45,9 +45,11 @@ def test_run_worker_pauses_when_rate_limited(pg_conn: Conn) -> None:
     add_review(pg_conn, hotel, "r2", "Strong smell of gas in the corridor")
     client, sleeper = FakeClient([LlmRateLimited(7200.0), FLAGGED]), FakeSleep()
     run_worker(pg_conn, client, "m", stop_when_idle=True, sleep=sleeper)
-    assert sleeper.sleeps == [300.0]
+    assert sum(sleeper.sleeps) == 300.0
     assert count(pg_conn, "extractions") == 1
-    queued = pg_conn.execute("SELECT count(*) AS n FROM jobs WHERE status = 'queued'").fetchone()
+    queued = pg_conn.execute(
+        "SELECT count(*) AS n FROM jobs WHERE status = 'queued' AND kind = 'extract_review'"
+    ).fetchone()
     assert queued["n"] == 1
 
 
