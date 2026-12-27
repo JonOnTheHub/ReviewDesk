@@ -3,6 +3,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from reviewdesk.alert_sender import AlertNotFound, send_alert
 from reviewdesk.alerts import primary_category, raise_alert
+from reviewdesk.brief import PROMPT_VERSION as BRIEF_PROMPT_VERSION
 from reviewdesk.config import get_settings
 from reviewdesk.db import connect
 from reviewdesk.embeddings import Embedder, load_embedder
@@ -20,6 +22,7 @@ from reviewdesk.extraction.prompt import PROMPT_VERSION
 from reviewdesk.extraction.store import find_cached_extraction, save_extraction
 from reviewdesk.llm.client import CallRecord, GroqClient, LlmRateLimited
 from reviewdesk.notify import ConsoleNotifier, Notifier, TelegramNotifier
+from reviewdesk.weekly import deliver_brief, enqueue_due_briefs
 
 logger = logging.getLogger(__name__)
 HANDLED_KINDS = ("extract_review",)
@@ -30,7 +33,7 @@ SET status = 'running', locked_at = now(), attempts = attempts + 1, updated_at =
 WHERE id = (
     SELECT id FROM jobs
     WHERE status = 'queued' AND run_at <= now() AND kind = ANY(%s)
-    ORDER BY (kind = 'send_alert') DESC, run_at, created_at
+    ORDER BY (kind = 'send_alert') DESC, (kind = 'generate_brief'), run_at, created_at
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
@@ -188,6 +191,21 @@ def handle_embed_review(conn: psycopg.Connection[Any], embedder: Embedder, job: 
     conn.execute(UPSERT_EMBEDDING, (review_id, embedder.model_name, vector))
 
 
+def handle_generate_brief(
+    conn: psycopg.Connection[Any],
+    client: ChatClient | None,
+    brief_model: str,
+    notifier: Notifier,
+    default_chat_id: str,
+    job: Job,
+) -> None:
+    try:
+        week_start = date.fromisoformat(job.payload["week_start"])
+    except (KeyError, ValueError, TypeError) as exc:
+        raise PermanentJobError("job payload has no valid week_start") from exc
+    deliver_brief(conn, client, brief_model, notifier, default_chat_id, job.hotel_id, week_start)
+
+
 def handle_send_alert(
     conn: psycopg.Connection[Any], notifier: Notifier, default_chat_id: str, job: Job
 ) -> None:
@@ -209,11 +227,12 @@ def process_one(
     notifier: Notifier | None = None,
     default_chat_id: str = "",
     embedder: Embedder | None = None,
+    brief_model: str = "",
 ) -> str:
     """Run at most one job. Returns idle, done, retry, failed or rate_limited."""
     kinds = ("extract_review",) if client is not None else ()
     if notifier is not None:
-        kinds = (*kinds, "send_alert")
+        kinds = (*kinds, "send_alert", "generate_brief")
     if embedder is not None:
         kinds = (*kinds, "embed_review")
     job = claim_job(conn, kinds)
@@ -221,10 +240,16 @@ def process_one(
         return "idle"
     if context is not None:
         context["review_id"] = job.payload.get("review_id")
+        is_brief = job.kind == "generate_brief"
+        context["purpose"] = "brief" if is_brief else "extract"
+        context["prompt_version"] = BRIEF_PROMPT_VERSION if is_brief else PROMPT_VERSION
     try:
         if job.kind == "send_alert":
             assert notifier is not None
             handle_send_alert(conn, notifier, default_chat_id, job)
+        elif job.kind == "generate_brief":
+            assert notifier is not None
+            handle_generate_brief(conn, client, brief_model, notifier, default_chat_id, job)
         elif job.kind == "embed_review":
             assert embedder is not None
             handle_embed_review(conn, embedder, job)
@@ -256,7 +281,7 @@ INSERT_LLM_CALL = """
 INSERT INTO llm_calls
     (review_id, purpose, model, prompt_version, attempt, outcome,
      latency_ms, prompt_tokens, completion_tokens, error)
-VALUES (%s, 'extract', %s, %s, %s, %s, %s, %s, %s, %s)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 
@@ -274,8 +299,9 @@ def make_call_logger(
             INSERT_LLM_CALL,
             (
                 review_id,
+                context.get("purpose", "extract"),
                 record.model,
-                PROMPT_VERSION,
+                context.get("prompt_version", PROMPT_VERSION),
                 record.attempt,
                 record.outcome,
                 record.latency_ms,
@@ -298,6 +324,7 @@ def run_worker(
     notifier: Notifier | None = None,
     default_chat_id: str = "",
     embedder: Embedder | None = None,
+    brief_model: str = "",
     poll_seconds: float = 2.0,
     rate_limit_pause_seconds: float = 300.0,
     stop_when_idle: bool = False,
@@ -306,11 +333,14 @@ def run_worker(
     """Process jobs until stopped. With stop_when_idle, return once the queue is empty."""
     requeue_stale(conn)
     while True:
-        result = process_one(conn, client, model, context, notifier, default_chat_id, embedder)
+        result = process_one(
+            conn, client, model, context, notifier, default_chat_id, embedder, brief_model
+        )
         if result == "idle":
             if stop_when_idle:
                 return
             requeue_stale(conn)
+            enqueue_due_briefs(conn, datetime.now(UTC))
             sleep(poll_seconds)
         elif result == "rate_limited":
             logger.warning("LLM rate limit reached, pausing %.0fs", rate_limit_pause_seconds)
@@ -354,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
                 notifier=notifier,
                 default_chat_id=settings.telegram_chat_id,
                 embedder=load_embedder(settings.embedding_model),
+                brief_model=settings.groq_model_brief,
                 stop_when_idle=args.once,
             )
         except KeyboardInterrupt:

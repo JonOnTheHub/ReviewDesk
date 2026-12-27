@@ -25,7 +25,7 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - 4.1 to 4.5 done: schema, lexicon, Groq client, prompt+extract, eval harness; 4.6 persistence + worker next
 - [x] 5. Telegram safety alerts
   - Notifier interface (Telegram + Console), outbox, dedupe window, retries
-- [ ] 6. Embeddings, weekly clustering, Monday 3-line brief
+- [x] 6. Embeddings, weekly clustering, Monday 3-line brief
   - embed summary_en, topic grouping + sub-clusters, near-dupe collapse
   - brief numbers computed in code, LLM words only, number validation, hotel-local Monday schedule
 - [ ] 7. Pytest eval suite
