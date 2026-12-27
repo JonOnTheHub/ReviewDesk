@@ -31,7 +31,7 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
 - [x] 7. Pytest eval suite
   - safety recall headline (counts + %), precision, per-language and sarcasm slices, severity accuracy
   - results printed as a table, thresholds set from the measured baseline
-- [ ] 8. Chaos simulator CLI (messy synthetic batch at the API, for the live demo)
+- [x] 8. Chaos simulator CLI (messy synthetic batch at the API, for the live demo)
 - [ ] 9. README (architecture diagram, how to run, eval numbers, "what I'd change at scale")
 
 ## V2 (parked, do not build)

@@ -20,7 +20,7 @@ services:
   app:
     build: .
     image: reviewdesk-app
-    command: ["sh", "-c", "python -m reviewdesk.migrate && exec python -m uvicorn reviewdesk.api.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "python -m reviewdesk.migrate && python -m reviewdesk.seed && exec python -m uvicorn reviewdesk.api.main:app --host 0.0.0.0 --port 8000"]
     depends_on:
       db:
         condition: service_healthy
