@@ -28,7 +28,7 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
 - [x] 6. Embeddings, weekly clustering, Monday 3-line brief
   - embed summary_en, topic grouping + sub-clusters, near-dupe collapse
   - brief numbers computed in code, LLM words only, number validation, hotel-local Monday schedule
-- [ ] 7. Pytest eval suite
+- [x] 7. Pytest eval suite
   - safety recall headline (counts + %), precision, per-language and sarcasm slices, severity accuracy
   - results printed as a table, thresholds set from the measured baseline
 - [ ] 8. Chaos simulator CLI (messy synthetic batch at the API, for the live demo)

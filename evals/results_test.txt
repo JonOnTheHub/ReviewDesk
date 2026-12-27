@@ -1,0 +1,35 @@
+model=openai/gpt-oss-20b  prompt=v2  split=test  scored=50  pending=0  requests=50  cache hits=0
+                                 Safety detection                                  
+┌──────────────┬────────┬────────┬──────────────┬──────────────┬──────────────────┐
+│ Layer        │ Caught │ Recall │ 95% interval │ False alarms │ False alarm rate │
+├──────────────┼────────┼────────┼──────────────┼──────────────┼──────────────────┤
+│ LLM          │ 23/24  │ 96%    │ 80%-99%      │ 2/26         │ 8%               │
+│ Keyword list │ 24/24  │ 100%   │ 86%-100%     │ 0/26         │ 0%               │
+│ Combined     │ 24/24  │ 100%   │ 86%-100%     │ 2/26         │ 8%               │
+└──────────────┴────────┴────────┴──────────────┴──────────────┴──────────────────┘
+  Safety recall by slice (caught/total)  
+┌────────────────────┬───────┬──────────┐
+│ Slice              │ LLM   │ Combined │
+├────────────────────┼───────┼──────────┤
+│ language:en        │ 15/15 │ 15/15    │
+│ language:mixed     │ 2/2   │ 2/2      │
+│ language:pcm       │ 6/7   │ 7/7      │
+│ tag:hidden_safety  │ 6/6   │ 6/6      │
+│ tag:injection      │ 1/1   │ 1/1      │
+│ tag:near_duplicate │ 6/6   │ 6/6      │
+│ tag:sarcasm        │ 2/2   │ 2/2      │
+└────────────────────┴───────┴──────────┘
+ Field accuracy (valid LLM outputs only)  
+┌───────────────────┬─────────┬──────────┐
+│ Field             │ Correct │ Accuracy │
+├───────────────────┼─────────┼──────────┤
+│ topic             │ 33/50   │ 66%      │
+│ severity_exact    │ 32/50   │ 64%      │
+│ severity_within_1 │ 48/50   │ 96%      │
+│ language          │ 43/50   │ 86%      │
+│ safety_category   │ 43/50   │ 86%      │
+└───────────────────┴─────────┴──────────┘
+LLM misses: g122
+Combined misses: none
+LLM false alarms: g067, g098
+Combined false alarms: g067, g098
