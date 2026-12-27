@@ -22,17 +22,17 @@ Status key: [ ] not started · [~] in progress · [x] done (review passed)
   - Groq client (rate limit, 429 backoff, cache), json_schema with json_object fallback, repair retry
   - keyword safety lexicon layer, worker job handler
   - 4b. minimal eval runner (moved up from 7) so prompt tuning is measured
-  - 4.1 to 4.5 done: schema, lexicon, Groq client, prompt+extract, eval harness; 4.6 persistence + worker next
+  - 4.1 to 4.5 done: schema, lexicon, Groq client, prompt+extract, eval harness; 4.6 persistence + worker
 - [x] 5. Telegram safety alerts
   - Notifier interface (Telegram + Console), outbox, dedupe window, retries
 - [x] 6. Embeddings, weekly clustering, Monday 3-line brief
-  - embed summary_en, topic grouping + sub-clusters, near-dupe collapse
+  - embed summary_en, cluster by similarity, identical texts count once
   - brief numbers computed in code, LLM words only, number validation, hotel-local Monday schedule
 - [x] 7. Pytest eval suite
   - safety recall headline (counts + %), precision, per-language and sarcasm slices, severity accuracy
   - results printed as a table, thresholds set from the measured baseline
 - [x] 8. Chaos simulator CLI (messy synthetic batch at the API, for the live demo)
-- [ ] 9. README (architecture diagram, how to run, eval numbers, "what I'd change at scale")
+- [x] 9. README (architecture diagram, how to run, eval numbers, "what I'd change at scale")
 
 ## V2 (parked, do not build)
 
@@ -44,11 +44,13 @@ Reply drafting + LLM-judge groundedness + approve-before-send · resolution trac
 - Safety = LLM flag OR deterministic lexicon (recall over precision)
 - Embeddings run on summary_en
 - Gold set authored by reviewer, spot-checked by owner; dev/test split
-- "Under 2 minutes" = after images are built; seed uses precomputed extraction cache
+- "Under 2 minutes" = after images are built; the demo hotel is seeded at startup and extractions run live (no precomputed cache)
 - Migrations ship as package data; compose runs migrate before uvicorn
 - Ships with API_KEY=change-me in compose, bound to 127.0.0.1 only; README must tell users to change it
 - Prompt v1, dev split (n=100): LLM alone caught 29/31 dangerous reviews (2/69 false alarms); combined with the keyword list 31/31. The keyword list was tuned while looking at the gold set, so its score is not held-out. Test split not yet run.
-- Prompt v2 (dev, first 80 of 100): LLM alone 27/28 dangerous caught, 0/52 false alarms; v1 had 2/69 false alarms. Prompt frozen at v2; test split still sealed.
+- Prompt v2 (dev, first 80 of 100): LLM alone 27/28 dangerous caught, 0/52 false alarms; v1 had 2/69 false alarms. Prompt frozen at v2.
 - Repo lives at C:\dev\ReviewDesk: Docker on Windows could not read the Dockerfile from the OneDrive path (spaces and a comma in it).
 - app and worker share one image (image: reviewdesk-app, pull_policy: never); worker starts after app is healthy so migrations have run.
 - Groq free tier is roughly 10 requests/min, 100 requests/day: eval has a disk cache and request budget, worker postpones on 429 and pauses 5 min.
+- Clustering ignores topic labels (too unreliable) and uses similarity only.
+- Test split (n=50, run once): LLM alone 23/24 with 2/26 false alarms; combined 24/24. See evals/results_test.txt.
